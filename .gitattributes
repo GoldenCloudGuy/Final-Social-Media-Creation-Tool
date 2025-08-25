@@ -1,0 +1,13 @@
+* text=auto eol=lf
+
+# Ensure shell scripts are executable in repo clones that respect attributes
+*.sh text eol=lf
+
+# Normalize Python files to LF
+*.py text eol=lf
+
+# Docker-related files
+Dockerfile text eol=lf
+*.dockerignore text eol=lf
+
+

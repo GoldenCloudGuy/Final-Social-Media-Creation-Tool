@@ -1,0 +1,137 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Social Media Constructor</title>
+    <style>
+      body { font-family: Arial, sans-serif; margin: 20px; background: #f5f5f5; }
+      .container { max-width: 1100px; margin: 0 auto; }
+      .card { background: white; padding: 20px; border-radius: 8px; margin-bottom: 16px; box-shadow: 0 2px 4px rgba(0,0,0,0.08); }
+      .row { display: flex; gap: 16px; }
+      .col { flex: 1; }
+      label { display: block; font-weight: bold; margin-bottom: 6px; }
+      input[type="number"], input[type="text"], textarea { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 6px; }
+      button { padding: 10px 16px; background: #2563eb; color: white; border: none; border-radius: 6px; cursor: pointer; }
+      button:hover { background: #1e40af; }
+      .muted { color: #666; font-size: 12px; }
+      .result { margin-top: 10px; white-space: pre-wrap; background: #f9f9f9; padding: 10px; border-radius: 6px; border: 1px solid #eee; }
+      .section-title { margin-top: 0; }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <div class="card">
+        <h2 class="section-title">Service Port Configuration</h2>
+        <form action="/configure" method="post">
+          <div class="row">
+            <div class="col">
+              <label>Basic-Local-AI Port</label>
+              <input type="number" name="basic_port" value="{{ basic_port }}" min="1" max="65535" required>
+              <div class="muted">Default 5000</div>
+            </div>
+            <div class="col">
+              <label>PowerPoint-Editor-Docker Port</label>
+              <input type="number" name="ppt_port" value="{{ ppt_port }}" min="1" max="65535" required>
+              <div class="muted">Default 5000</div>
+            </div>
+          </div>
+          <br>
+          <button type="submit">Save</button>
+        </form>
+      </div>
+
+      <div class="row">
+        <div class="card col">
+          <h3 class="section-title">Basic Local AI</h3>
+          <button onclick="basicHealth()">Health</button>
+          <div id="basicHealth" class="result"></div>
+          <hr>
+          <label>Prompt</label>
+          <textarea id="prompt" rows="4" placeholder="Hello, how are you?"></textarea>
+          <br><br>
+          <button onclick="basicGenerate()">Generate</button>
+          <div id="basicGenerate" class="result"></div>
+        </div>
+        <div class="card col">
+          <h3 class="section-title">PowerPoint Editor</h3>
+          <button onclick="pptHealth()">Health</button>
+          <div id="pptHealth" class="result"></div>
+          <hr>
+          <label>Upload .pptx Template</label>
+          <input type="file" id="pptxFile" accept=".pptx">
+          <br><br>
+          <button onclick="pptUpload()">Upload</button>
+          <div id="pptUpload" class="result"></div>
+          <hr>
+          <label>Process Template</label>
+          <input type="text" id="templateName" placeholder="template.pptx">
+          <label>Replacements (JSON)</label>
+          <textarea id="replacementsJson" rows="4" placeholder='{"Company Name": "Acme Co"}'></textarea>
+          <br>
+          <button onclick="pptProcess()">Process</button>
+          <div id="pptProcess" class="result"></div>
+          <hr>
+          <button onclick="pptList('templates')">List Templates</button>
+          <button onclick="pptList('results')">List Results</button>
+          <div id="pptList" class="result"></div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      function setResult(id, data) {
+        document.getElementById(id).textContent = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+      }
+      async function basicHealth() {
+        setResult('basicHealth', 'Loading...');
+        const r = await fetch('/basic/health');
+        const j = await r.json().catch(()=>({status:'error'}));
+        setResult('basicHealth', j);
+      }
+      async function basicGenerate() {
+        const prompt = document.getElementById('prompt').value;
+        setResult('basicGenerate', 'Generating...');
+        const form = new FormData();
+        form.append('prompt', prompt);
+        const r = await fetch('/basic/generate', { method: 'POST', body: form });
+        const j = await r.json().catch(()=>({status:'error'}));
+        setResult('basicGenerate', j);
+      }
+      async function pptHealth() {
+        setResult('pptHealth', 'Loading...');
+        const r = await fetch('/ppt/health');
+        const j = await r.json().catch(()=>({status:'error'}));
+        setResult('pptHealth', j);
+      }
+      async function pptUpload() {
+        const file = document.getElementById('pptxFile').files[0];
+        if (!file) { setResult('pptUpload', 'Choose a .pptx file'); return; }
+        setResult('pptUpload', 'Uploading...');
+        const form = new FormData();
+        form.append('file', file);
+        const r = await fetch('/ppt/upload', { method: 'POST', body: form });
+        const j = await r.json().catch(()=>({status:'error'}));
+        setResult('pptUpload', j);
+      }
+      async function pptProcess() {
+        const name = document.getElementById('templateName').value;
+        const repl = document.getElementById('replacementsJson').value || '{}';
+        setResult('pptProcess', 'Processing...');
+        const form = new FormData();
+        form.append('template_name', name);
+        form.append('replacements_json', repl);
+        const r = await fetch('/ppt/process', { method: 'POST', body: form });
+        const j = await r.json().catch(()=>({status:'error'}));
+        setResult('pptProcess', j);
+      }
+      async function pptList(kind) {
+        setResult('pptList', 'Loading...');
+        const r = await fetch(kind === 'templates' ? '/ppt/templates' : '/ppt/results');
+        const j = await r.json().catch(()=>({status:'error'}));
+        setResult('pptList', j);
+      }
+    </script>
+  </body>
+</html>
+
+

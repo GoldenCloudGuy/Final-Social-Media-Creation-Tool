@@ -1,0 +1,28 @@
+version: "3.9"
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: social-media-constructor:latest
+    container_name: social-media-constructor
+    ports:
+      - target: 8000
+        published: 0
+        protocol: tcp
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    environment:
+      - PYTHONUNBUFFERED=1
+      - HOST_OS=linux
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./app/data:/app/data
+
+
