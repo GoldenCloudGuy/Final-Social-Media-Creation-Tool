@@ -75,6 +75,27 @@
           <button onclick="pptList('results')">List Results</button>
           <div id="pptList" class="result"></div>
         </div>
+        <div class="card col">
+          <h3 class="section-title">Instagram Design Generator</h3>
+          <label>Topic</label>
+          <input type="text" id="igTopic" placeholder="Bewerbungstipps für eine schweizer lehrstelle">
+          <br><br>
+          <button onclick="generateInstagram()">Generate Instagram JSON</button>
+          <div id="igResult" class="result"></div>
+          <hr>
+          <button onclick="refreshDesigns()">List Saved Designs</button>
+          <div id="igList" class="result"></div>
+
+          <hr>
+          <div id="igPostFlow" style="display:none;">
+            <h4>Generate Social Media Post</h4>
+            <div class="muted">Upload a PowerPoint template (.pptx). We'll trim slides to match your Instagram design.</div>
+            <input type="file" id="igPptxFile" accept=".pptx">
+            <br><br>
+            <button onclick="startSocialPostFlow()">Generate Social Media Post</button>
+            <div id="igPostLog" class="result"></div>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -129,6 +150,142 @@
         const r = await fetch(kind === 'templates' ? '/ppt/templates' : '/ppt/results');
         const j = await r.json().catch(()=>({status:'error'}));
         setResult('pptList', j);
+      }
+
+      async function generateInstagram() {
+        const topic = document.getElementById('igTopic').value;
+        if (!topic.trim()) { setResult('igResult', 'Enter a topic'); return; }
+        setResult('igResult', 'Generating...');
+        const form = new FormData();
+        form.append('topic', topic);
+        const r = await fetch('/design/instagram', { method: 'POST', body: form });
+        const j = await r.json().catch(()=>({status:'error'}));
+        if (j && j.status === 'success') {
+          const link = `/designs/download/${encodeURIComponent(j.filename)}`;
+          setResult('igResult', { ...j, download: link });
+          // Store last design for subsequent PPT flow
+          window._lastDesign = j.design;
+          window._lastDesignFilename = j.filename;
+          // Reveal the PPT flow section
+          const flow = document.getElementById('igPostFlow');
+          if (flow) flow.style.display = 'block';
+          refreshDesigns();
+        } else {
+          setResult('igResult', j);
+        }
+      }
+
+      async function refreshDesigns() {
+        setResult('igList', 'Loading...');
+        const r = await fetch('/designs');
+        const j = await r.json().catch(()=>({status:'error'}));
+        if (j && j.status === 'success') {
+          const html = (j.files || []).map(fn => `\n<li><a href="/designs/download/${encodeURIComponent(fn)}" target="_blank">${fn}</a></li>`).join('');
+          document.getElementById('igList').innerHTML = `<ul>${html}</ul>`;
+        } else {
+          setResult('igList', j);
+        }
+      }
+
+      async function startSocialPostFlow() {
+        const logId = 'igPostLog';
+        const fileInput = document.getElementById('igPptxFile');
+        const design = (window._lastDesign || {});
+        const slides = Array.isArray(design.slides) ? design.slides : [];
+        if (!slides.length) { setResult(logId, 'No generated design found. Generate Instagram JSON first.'); return; }
+        if (!fileInput.files || !fileInput.files[0]) { setResult(logId, 'Choose a .pptx template to upload.'); return; }
+
+        try {
+          setResult(logId, 'Step 1/3: Uploading template...');
+          const uploadForm = new FormData();
+          uploadForm.append('file', fileInput.files[0]);
+          const upRes = await fetch('/ppt/upload', { method: 'POST', body: uploadForm });
+          const up = await upRes.json();
+          if (!up || up.status !== 'success') { setResult(logId, up); return; }
+          const templateName = up.template_name;
+
+          setResult(logId, `Step 2/4: Inspecting template slides for "${templateName}"...`);
+          const dbgRes = await fetch(`/ppt/debug-template/${encodeURIComponent(templateName)}`);
+          const dbg = await dbgRes.json();
+          if (!dbg || dbg.status !== 'success') { setResult(logId, dbg); return; }
+          const totalSlides = (dbg.template_info && Array.isArray(dbg.template_info.slides)) ? dbg.template_info.slides.length : 0;
+          if (!totalSlides) { setResult(logId, 'Could not determine total slides from template.'); return; }
+
+          const numToKeep = slides.length + 1; // cover/title + number of content slides
+          if (numToKeep >= totalSlides) {
+            setResult(logId, { status: 'success', message: `Template has ${totalSlides} slides, design has ${numToKeep}. No deletions needed.` });
+            // continue to replacements even if no deletion
+          }
+          const toDelete = [];
+          for (let i = numToKeep + 1; i <= totalSlides; i++) toDelete.push(i);
+
+          let sourceTemplateName = templateName;
+          if (toDelete.length > 0) {
+            setResult(logId, `Step 3/5: Deleting slides ${toDelete.join(', ')}...`);
+            const delForm = new FormData();
+            delForm.append('template_name', templateName);
+            delForm.append('slide_indices_json', JSON.stringify(toDelete));
+            const delRes = await fetch('/ppt/delete-slides', { method: 'POST', body: delForm });
+            const del = await delRes.json();
+            if (!del || del.status !== 'success') { setResult(logId, del); return; }
+            const deletedName = (del.result_file || '').split('/').pop();
+            if (!deletedName) { setResult(logId, { status: 'error', message: 'Missing deleted result filename' }); return; }
+
+            // Download deleted result and re-upload it as a fresh template to apply replacements on
+            setResult(logId, 'Step 4/5: Preparing deleted presentation for replacements...');
+            const dlRes = await fetch(`/ppt/download/${encodeURIComponent(deletedName)}`);
+            if (!dlRes.ok) { setResult(logId, { status: 'error', message: 'Failed to download deleted presentation' }); return; }
+            const blob = await dlRes.blob();
+            const file = new File([blob], deletedName, { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
+            const reUp = new FormData();
+            reUp.append('file', file);
+            const up2Res = await fetch('/ppt/upload', { method: 'POST', body: reUp });
+            const up2 = await up2Res.json();
+            if (!up2 || up2.status !== 'success') { setResult(logId, up2); return; }
+            sourceTemplateName = up2.template_name;
+          }
+
+          // Apply text replacements for title and slide titles on the pruned presentation (or original if no deletions)
+          setResult(logId, toDelete.length ? 'Step 5/5: Applying text replacements...' : 'Step 4/4: Applying text replacements...');
+          const replacements = {};
+          const coverTitle = (design.cover_title || '').toString();
+          if (coverTitle) replacements['title_slide_title'] = coverTitle;
+          for (let i = 0; i < slides.length; i++) {
+            const title = (slides[i] && slides[i].title) ? slides[i].title.toString() : '';
+            if (title) {
+              const key = `slide_num_${i+1}_title`;
+              replacements[key] = title;
+            }
+          }
+          if (Object.keys(replacements).length === 0) {
+            setResult(logId, { status: 'error', message: 'No replacements to apply.' });
+            return;
+          }
+          const procForm = new FormData();
+          procForm.append('template_name', sourceTemplateName);
+          procForm.append('replacements_json', JSON.stringify(replacements));
+          const procRes = await fetch('/ppt/process', { method: 'POST', body: procForm });
+          const proc = await procRes.json();
+          if (proc && proc.status === 'success') {
+            const fileOut = (proc.result_file || '').split('/').pop();
+            const dlFinal = fileOut ? `/ppt/download/${encodeURIComponent(fileOut)}` : '';
+            if (dlFinal) {
+              document.getElementById(logId).innerHTML = `
+                <div class="success">
+                  <div><strong>Presentation generated successfully.</strong></div>
+                  <div style="margin-top:8px;">
+                    <button onclick="window.open('${dlFinal}', '_blank')">Download Presentation</button>
+                  </div>
+                </div>`;
+            } else {
+              setResult(logId, proc);
+            }
+          } else {
+            setResult(logId, proc);
+          }
+        } catch (err) {
+          setResult(logId, { status: 'error', message: err.message || String(err) });
+        }
       }
     </script>
   </body>

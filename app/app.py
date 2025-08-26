@@ -1,5 +1,7 @@
 import os
 import json
+import re
+from datetime import datetime
 from typing import Optional, Dict, Any
 
 import requests
@@ -14,10 +16,12 @@ templates = Jinja2Templates(directory="templates")
 
 CONFIG_DIR = "/app/data"
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
+DESIGNS_DIR = os.path.join(CONFIG_DIR, "designs")
 
 
 def ensure_config_dir() -> None:
     os.makedirs(CONFIG_DIR, exist_ok=True)
+    os.makedirs(DESIGNS_DIR, exist_ok=True)
 
 
 def default_config() -> Dict[str, Any]:
@@ -45,6 +49,25 @@ def write_config(cfg: Dict[str, Any]) -> None:
     ensure_config_dir()
     with open(CONFIG_FILE, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
+
+
+def slugify_filename(text: str) -> str:
+    s = text.lower()
+    s = re.sub(r"[^a-z0-9]+", "-", s)
+    s = s.strip("-")
+    return s or "topic"
+
+
+def extract_json_from_text(text: str) -> Optional[Dict[str, Any]]:
+    try:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start == -1 or end == -1 or end <= start:
+            return None
+        candidate = text[start:end + 1]
+        return json.loads(candidate)
+    except Exception:
+        return None
 
 
 def host_base(port: int) -> str:
@@ -98,6 +121,96 @@ def basic_generate(prompt: str = Form(...)):
         return JSONResponse(status_code=r.status_code, content=r.json())
     except Exception as e:
         return JSONResponse(status_code=502, content={"status": "error", "message": str(e)})
+
+
+# -------- Instagram design generation --------
+@app.post("/design/instagram")
+def design_instagram(topic: str = Form(...)):
+    cfg = read_config()
+    port = cfg["basic_local_ai"]["port"]
+
+    system_instructions = (
+        "Erzeuge NUR gültiges, minimales JSON ohne Einleitung, Erklärungen oder Markdown. "
+        "Halte dich exakt an dieses Schema. Alle Texte in freundlichem 'du'-Ton auf Deutsch. "
+        "Slides: 4 bis 6 Einträge. 'cover_title' und jede 'title' sehr kurz und prägnant. "
+        "'icon_suggestion' sind nur ein einzelnes Stichwort wie 'handshake', 'briefcase', 'checklist'."
+    )
+
+    schema_hint = (
+        '{\n'
+        '  "platform": "instagram",\n'
+        '  "topic": "<THEMA>",\n'
+        '  "cover_title": "string",\n'
+        '  "slides": [\n'
+        '    { "title": "string", "icon_suggestion": "string" }\n'
+        '  ],\n'
+        '  "caption": "string",\n'
+        '  "pinned_comment": "string"\n'
+        '}'
+    )
+
+    prompt = (
+        f"{system_instructions}\n\n"
+        f"Thema: '{topic}'.\n\n"
+        f"Gib die Antwort ausschließlich als JSON im folgenden Schema zurück (kein Codeblock):\n{schema_hint}\n"
+    )
+
+    try:
+        r = requests.post(f"{host_base(port)}/generate", json={"prompt": prompt}, timeout=180)
+        if r.status_code != 200:
+            try:
+                return JSONResponse(status_code=502, content={"status": "error", "message": r.json()})
+            except Exception:
+                return JSONResponse(status_code=502, content={"status": "error", "message": "Upstream error"})
+
+        data = r.json()
+        generated_text = (data or {}).get("generated_text", "")
+        design = extract_json_from_text(generated_text)
+        if not design:
+            return JSONResponse(status_code=500, content={"status": "error", "message": "AI did not return valid JSON"})
+
+        # Normalize required fields
+        design.setdefault("platform", "instagram")
+        design.setdefault("topic", topic)
+
+        # Save to file
+        ensure_config_dir()
+        filename = f"instagram_{slugify_filename(topic)}_{datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')}.json"
+        filepath = os.path.join(DESIGNS_DIR, filename)
+        with open(filepath, "w", encoding="utf-8") as f:
+            json.dump(design, f, ensure_ascii=False, indent=2)
+
+        return JSONResponse(status_code=200, content={
+            "status": "success",
+            "filename": filename,
+            "design": design
+        })
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"status": "error", "message": str(e)})
+
+
+@app.get("/designs")
+def list_designs():
+    ensure_config_dir()
+    try:
+        files = [f for f in os.listdir(DESIGNS_DIR) if f.endswith(".json")]
+        files.sort(reverse=True)
+        return {"status": "success", "files": files}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
+
+
+@app.get("/designs/download/{filename}")
+def download_design(filename: str):
+    try:
+        path = os.path.join(DESIGNS_DIR, filename)
+        if not os.path.isfile(path):
+            return JSONResponse(status_code=404, content={"status": "error", "message": "Not found"})
+        with open(path, "rb") as f:
+            data = f.read()
+        return StreamingResponse(iter([data]), media_type="application/json")
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
 
 # -------- PowerPoint Editor proxies --------
@@ -184,5 +297,37 @@ def ppt_download(filename: str):
     except Exception as e:
         return JSONResponse(status_code=502, content={"status": "error", "message": str(e)})
 
+
+# Additional PPT proxies used by Instagram workflow
+@app.post("/ppt/delete-slides")
+def ppt_delete_slides(template_name: str = Form(...), slide_indices_json: str = Form("[]")):
+    cfg = read_config()
+    port = cfg["powerpoint_editor"]["port"]
+    try:
+        indices = json.loads(slide_indices_json) if slide_indices_json else []
+        if not isinstance(indices, list):
+            return JSONResponse(status_code=400, content={"status": "error", "message": "slide_indices_json must be a JSON array"})
+    except Exception:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid JSON for slide_indices_json"})
+    try:
+        r = requests.post(
+            f"{host_base(port)}/delete-slides",
+            json={"template_name": template_name, "slide_indices": indices},
+            timeout=120,
+        )
+        return JSONResponse(status_code=r.status_code, content=r.json())
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"status": "error", "message": str(e)})
+
+
+@app.get("/ppt/debug-template/{filename}")
+def ppt_debug_template(filename: str):
+    cfg = read_config()
+    port = cfg["powerpoint_editor"]["port"]
+    try:
+        r = requests.get(f"{host_base(port)}/debug-template/{filename}", timeout=60)
+        return JSONResponse(status_code=r.status_code, content=r.json())
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"status": "error", "message": str(e)})
 
 
